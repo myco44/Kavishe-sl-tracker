@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="sw">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kavishe Tracker Routes</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+html, body {height:100%;margin:0;font-family:sans-serif;background:#0f172a;color:#fff;display:flex;flex-direction:column;}
+header{padding:12px;background:#111827;font-weight:bold;font-size:18px;text-align:center;}
+.controls{padding:10px;background:#1e293b;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;}
+input,button{padding:8px;border-radius:8px;border:none;font-size:14px;}
+input{flex:1;min-width:80px;}
+button{cursor:pointer;font-weight:bold;background:#22c55e;color:#fff;}
+button.danger{background:#ef4444;}
+#map{flex:1 1 auto;height:60vh;width:100%;}
+.result{padding:10px;background:#1e293b;font-size:14px;max-height:30vh;overflow-y:auto;}
+.instructions li{margin-bottom:4px;}
+</style>
+</head>
+<body>
+<header>🗺️ Kavishe Tracker Routes</header>
+
+<div class="controls">
+<input id="from" placeholder="Eneo la kuanzia">
+<input id="to" placeholder="Eneo la mwisho">
+<input id="speedInput" placeholder="Speed (km/h)" type="number">
+<button id="mainRouteBtn">Njia Kuu (Alisi)</button>
+<button id="shortcutBtn">Njia ya Shortcut</button>
+<button id="clearBtn" class="danger">Futa</button>
+</div>
+
+<div id="map"></div>
+
+<div class="result">
+<p><b>Eneo la kuanzia:</b> <span id="startName">—</span></p>
+<p><b>Eneo la mwisho:</b> <span id="endName">—</span></p>
+<p>Umbali: <span id="distance">—</span></p>
+<p>Muda (ETA): <span id="eta">—</span></p>
+<p><b>Maelekezo:</b></p>
+<ol class="instructions" id="instructions"></ol>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const map = L.map('map').setView([-3.3349,37.34],12);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+  attribution:'&copy; OpenStreetMap',subdomains:['a','b','c'],maxZoom:19
+}).addTo(map);
+
+let points=[], markers=[], routeLines=[];
+
+const els={
+  from: document.getElementById('from'),
+  to: document.getElementById('to'),
+  speedInput: document.getElementById('speedInput'),
+  distance: document.getElementById('distance'),
+  eta: document.getElementById('eta'),
+  startName: document.getElementById('startName'),
+  endName: document.getElementById('endName'),
+  instructions: document.getElementById('instructions'),
+  mainBtn: document.getElementById('mainRouteBtn'),
+  shortcutBtn: document.getElementById('shortcutBtn'),
+  clearBtn: document.getElementById('clearBtn')
+};
+
+function clearAll(){
+  points=[]; 
+  markers.forEach(m=>map.removeLayer(m)); 
+  markers=[];
+  routeLines.forEach(l=>map.removeLayer(l));
+  routeLines=[];
+  els.distance.textContent='—';
+  els.eta.textContent='—';
+  els.startName.textContent='—';
+  els.endName.textContent='—';
+  els.instructions.innerHTML='';
+}
+
+async function getCoords(place){
+  const url=`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(place)}`;
+  const res=await fetch(url);
+  const data=await res.json();
+  if(data && data.length) return [parseFloat(data[0].lon), parseFloat(data[0].lat), data[0].display_name];
+  return null;
+}
+
+function calculateETA(distanceKm){
+  let speed = parseFloat(els.speedInput.value);
+  if(!speed || speed<=0) speed=50; // default speed
+  const timeHours = distanceKm / speed;
+  return (timeHours*60).toFixed(2); // dakika
+}
+
+// Njia kuu (Alisi)
+async function drawMainRoute(p1,p2){
+  const url=`https://router.project-osrm.org/route/v1/driving/${p1[0]},${p1[1]};${p2[0]},${p2[1]}?overview=full&geometries=geojson&steps=true`;
+  const res=await fetch(url);
+  const data=await res.json();
+  if(data.routes && data.routes.length){
+    const r=data.routes[0];
+    routeLines.forEach(l=>map.removeLayer(l));
+    routeLines=[];
+    const line=L.geoJSON(r.geometry,{color:'lime',weight:5}).addTo(map);
+    routeLines.push(line);
+    map.fitBounds(line.getBounds());
+
+    const distanceKm=(r.distance/1000).toFixed(2);
+    els.distance.textContent=distanceKm+' km';
+    els.eta.textContent=calculateETA(distanceKm)+' dk';
+
+    els.instructions.innerHTML='';
+    r.legs[0].steps.forEach(step=>{
+      const li=document.createElement('li');
+      li.textContent=step.maneuver.instruction||step.name||'Endelea';
+      els.instructions.appendChild(li);
+    });
+  } else { alert('Hakuna njia kuu'); }
+}
+
+// Shortcut – njia za mkato
+async function drawShortcutRoutes(p1,p2){
+  const url=`https://router.project-osrm.org/route/v1/driving/${p1[0]},${p1[1]};${p2[0]},${p2[1]}?overview=full&geometries=geojson&alternatives=true`;
+  const res=await fetch(url);
+  const data=await res.json();
+  if(data.routes && data.routes.length){
+    routeLines.forEach(l=>map.removeLayer(l));
+    routeLines=[];
+    els.instructions.innerHTML=''; // Hakuna maelekezo
+    const colors=['yellow','orange','cyan','magenta','lime'];
+    data.routes.forEach((r,i)=>{
+      const line=L.geoJSON(r.geometry,{color:colors[i%colors.length],weight:4,dashArray:'5,10'}).addTo(map);
+      routeLines.push(line);
+    });
+    map.fitBounds(routeLines[0].getBounds());
+
+    const distanceKm=(data.routes[0].distance/1000).toFixed(2);
+    els.distance.textContent=distanceKm+' km';
+    els.eta.textContent=calculateETA(distanceKm)+' dk';
+  } else { alert('Hakuna shortcut'); }
+}
+
+async function prepareRoute(shortcut=false){
+  clearAll();
+  const startPlace=els.from.value;
+  const endPlace=els.to.value;
+  if(!startPlace||!endPlace){ alert('Weka sehemu zote mbili'); return; }
+  const start=await getCoords(startPlace);
+  const end=await getCoords(endPlace);
+  if(!start||!end){ alert('Sehemu haijapatikana'); return; }
+
+  points=[start,end];
+  markers.push(L.marker([start[1],start[0]]).addTo(map));
+  markers.push(L.marker([end[1],end[0]]).addTo(map));
+
+  els.startName.textContent=start[2];
+  els.endName.textContent=end[2];
+
+  if(shortcut) drawShortcutRoutes(start,end);
+  else drawMainRoute(start,end);
+}
+
+els.mainBtn.addEventListener('click',()=>prepareRoute(false));
+els.shortcutBtn.addEventListener('click',()=>prepareRoute(true));
+els.clearBtn.addEventListener('click',clearAll);
+</script>
+</body>
+</html>
